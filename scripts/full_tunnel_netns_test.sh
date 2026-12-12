@@ -50,6 +50,9 @@ p2pnc_test_client_wan_ns="cwn${p2pnc_test_tag}"
 p2pnc_test_server_wan_ns="swn${p2pnc_test_tag}"
 p2pnc_test_egress_server="egs${p2pnc_test_tag}"
 p2pnc_test_internet_ns="iwn${p2pnc_test_tag}"
+p2pnc_test_wireguard_dir="/etc/wireguard/p2p-netcat-netns.${p2pnc_test_tag}"
+p2pnc_test_wireguard_dir_created=0
+p2pnc_test_wireguard_root_created=0
 # The p2p client intentionally runs as an otherwise unused UID. It needs to
 # traverse this directory to reach its private HOME, but cannot list it.
 chmod 0711 "${p2pnc_test_dir}"
@@ -65,6 +68,12 @@ p2pnc_test_cleanup() {
 	for p2pnc_test_namespace in "${p2pnc_test_namespaces_created[@]}"; do
 		ip netns del "${p2pnc_test_namespace}" >/dev/null 2>&1 || true
 	done
+	if [[ "${p2pnc_test_wireguard_dir_created}" == 1 ]]; then
+		rm -rf -- "${p2pnc_test_wireguard_dir}"
+	fi
+	if [[ "${p2pnc_test_wireguard_root_created}" == 1 ]]; then
+		rmdir /etc/wireguard >/dev/null 2>&1 || true
+	fi
 	rm -rf -- "${p2pnc_test_dir}"
 }
 trap p2pnc_test_cleanup EXIT INT TERM HUP
@@ -138,36 +147,29 @@ ip netns exec "${p2pnc_test_server_nat}" \
 	"${p2pnc_test_iptables}" -t nat -A PREROUTING -p tcp --dport 4001 \
 	-j DNAT --to-destination 10.20.1.2:4001
 
+# Ubuntu's AppArmor profile for wg permits private-key files under this directory.
+if [[ ! -d /etc/wireguard ]]; then
+	mkdir -m 0700 /etc/wireguard
+	p2pnc_test_wireguard_root_created=1
+fi
+mkdir -m 0700 "${p2pnc_test_wireguard_dir}"
+p2pnc_test_wireguard_dir_created=1
+
 printf 'full-tunnel-ok\n' >"${p2pnc_test_dir}/index.html"
 ip netns exec "${p2pnc_test_internet}" \
 	python3 -m http.server 8080 --bind 203.0.113.2 \
 	--directory "${p2pnc_test_dir}" >"${p2pnc_test_dir}/http.log" 2>&1 &
 p2pnc_test_pids+=("$!")
 
-wg genkey >"${p2pnc_test_dir}/server.key"
-wg genkey >"${p2pnc_test_dir}/client.key"
-p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_dir}/server.key")"
-p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_dir}/client.key")"
+wg genkey >"${p2pnc_test_wireguard_dir}/server.key"
+wg genkey >"${p2pnc_test_wireguard_dir}/client.key"
+p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_wireguard_dir}/server.key")"
+p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_wireguard_dir}/client.key")"
 
 ip -n "${p2pnc_test_server}" link add wg0 type wireguard
-# wg must be able to reopen each temporary key; restore private permissions immediately after.
-chmod 0444 "${p2pnc_test_dir}/server.key"
-stat -c 'WireGuard server key: %A %U:%G %n' "${p2pnc_test_dir}/server.key"
-ip netns exec "${p2pnc_test_server}" id
-ip netns exec "${p2pnc_test_server}" stat -c 'Namespace key: %A %U:%G %n' \
-	"${p2pnc_test_dir}/server.key"
-ip netns exec "${p2pnc_test_server}" cat "${p2pnc_test_dir}/server.key" >/dev/null
-if ! ip netns exec "${p2pnc_test_server}" strace -f \
-	-e trace=openat,openat2,setuid,setreuid,setresuid,setfsuid,getuid,geteuid \
-	-o "${p2pnc_test_dir}/wg-server.strace" wg set wg0 \
-	private-key "${p2pnc_test_dir}/server.key" listen-port 51820 \
-	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32; then
-	cat "${p2pnc_test_dir}/wg-server.strace" >&2
-	dmesg --ctime | grep -iE 'apparmor|denied|wg' | tail -n 20 >&2 || true
-	chmod 0600 "${p2pnc_test_dir}/server.key"
-	p2pnc_test_die "failed to configure the WireGuard server"
-fi
-chmod 0600 "${p2pnc_test_dir}/server.key"
+ip netns exec "${p2pnc_test_server}" wg set wg0 \
+	private-key "${p2pnc_test_wireguard_dir}/server.key" listen-port 51820 \
+	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32
 ip -n "${p2pnc_test_server}" addr add 10.99.0.1/24 dev wg0
 ip -n "${p2pnc_test_server}" link set wg0 up
 ip netns exec "${p2pnc_test_server}" sysctl -q -w net.ipv4.ip_forward=1
@@ -233,15 +235,10 @@ grep -q 'P2P UDP carrier established' "${p2pnc_test_dir}/client.log" || {
 }
 
 ip -n "${p2pnc_test_client}" link add wg0 type wireguard
-chmod 0444 "${p2pnc_test_dir}/client.key"
-if ! ip netns exec "${p2pnc_test_client}" wg set wg0 \
-	private-key "${p2pnc_test_dir}/client.key" \
+ip netns exec "${p2pnc_test_client}" wg set wg0 \
+	private-key "${p2pnc_test_wireguard_dir}/client.key" \
 	peer "${p2pnc_test_server_public}" allowed-ips 0.0.0.0/0 \
-	endpoint 127.0.0.1:15182 persistent-keepalive 5; then
-	chmod 0600 "${p2pnc_test_dir}/client.key"
-	p2pnc_test_die "failed to configure the WireGuard client"
-fi
-chmod 0600 "${p2pnc_test_dir}/client.key"
+	endpoint 127.0.0.1:15182 persistent-keepalive 5
 ip -n "${p2pnc_test_client}" addr add 10.99.0.2/24 dev wg0
 ip -n "${p2pnc_test_client}" link set wg0 up
 ip -n "${p2pnc_test_client}" route add default dev wg0 table 51820
