@@ -150,7 +150,7 @@ p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_dir}/server.key")"
 p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_dir}/client.key")"
 
 ip -n "${p2pnc_test_server}" link add wg0 type wireguard
-ip netns exec "${p2pnc_test_server}" wg set wg0 \
+ip netns exec "${p2pnc_test_server}" strace -f -e trace=openat wg set wg0 \
 	private-key /dev/stdin listen-port 51820 \
 	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32 \
 	<"${p2pnc_test_dir}/server.key"
