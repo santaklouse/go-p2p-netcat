@@ -157,6 +157,8 @@ test("runs the network stack in a dedicated Web Worker", async () => {
   assert.match(worker, /delegated-ipfs\.dev\/routing\/v1/);
   assert.match(worker, /kadDHT\(/);
   assert.match(worker, /if \(stream == null\) \{\s+const discovered = await dhtAddresses\(target, pairingToken\);/);
+  assert.match(worker, /const known = await knownAddresses\(target\);\s+try \{\s+const providerCids/);
+  assert.doesNotMatch(worker, /const known = await knownAddresses\(target\);\s+if \(known\.length > 0\) return known;/);
   assert.match(worker, /candidate\}: \$\{errorDetails\(error\)\}/);
   assert.match(worker, /pubsubPeerDiscovery\(/);
   assert.match(worker, /gossipsub\(/);
