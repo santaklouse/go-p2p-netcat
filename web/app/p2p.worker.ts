@@ -252,7 +252,6 @@ async function dhtAddresses(
 
   while (Date.now() < deadline) {
     const known = await knownAddresses(target);
-    if (known.length > 0) return known;
 
     try {
       const providerCids = pairingToken == null
@@ -268,7 +267,7 @@ async function dhtAddresses(
           for await (const provider of node!.contentRouting.findProviders(cid, { signal: querySignal })) {
             if (!provider.id.equals(target)) continue;
             const found = browserAddresses(provider.multiaddrs.map((address) => address.toString()));
-            if (found.length > 0) return found;
+            if (found.length > 0) return unique([...found, ...known]);
           }
           throw new Error("Provider record not found in this rendezvous window");
         }));
@@ -287,7 +286,7 @@ async function dhtAddresses(
         const querySignal = AbortSignal.timeout(Math.min(5_000, Math.max(1, deadline - Date.now())));
         const info = await node!.peerRouting.findPeer(target, { signal: querySignal });
         const addresses = browserAddresses(info.multiaddrs.map((address) => address.toString()));
-        if (addresses.length > 0) return addresses;
+        if (addresses.length > 0) return unique([...addresses, ...known]);
       } catch (error) {
         lastError = error;
       }
@@ -297,7 +296,7 @@ async function dhtAddresses(
   }
 
   if (lastError != null) postLog(`DHT не вернула браузерный адрес: ${lastError instanceof Error ? lastError.message : String(lastError)}`);
-  return [];
+  return knownAddresses(target);
 }
 
 async function dialFirst(candidates: Multiaddr[], protocol: string, timeoutMs = 20_000) {
