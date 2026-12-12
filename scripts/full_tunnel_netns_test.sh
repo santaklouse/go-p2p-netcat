@@ -35,7 +35,8 @@ p2pnc_test_wrapper="${P2PNC_FULL_TUNNEL_WRAPPER:-${p2pnc_test_root}/deploy/wireg
 p2pnc_test_wrapper="$(readlink -f "${p2pnc_test_wrapper}")"
 [[ -x "${p2pnc_test_wrapper}" ]] || p2pnc_test_die "full-tunnel wrapper is not executable: ${p2pnc_test_wrapper}"
 
-p2pnc_test_tag="$(printf '%06d' "$((BASHPID % 1000000))")"
+p2pnc_test_dir="$(mktemp -d /tmp/p2p-netcat-netns.XXXXXX)"
+p2pnc_test_tag="${p2pnc_test_dir##*.}"
 p2pnc_test_client="pc${p2pnc_test_tag}"
 p2pnc_test_client_nat="cn${p2pnc_test_tag}"
 p2pnc_test_server="ps${p2pnc_test_tag}"
@@ -49,22 +50,19 @@ p2pnc_test_client_wan_ns="cwn${p2pnc_test_tag}"
 p2pnc_test_server_wan_ns="swn${p2pnc_test_tag}"
 p2pnc_test_egress_server="egs${p2pnc_test_tag}"
 p2pnc_test_internet_ns="iwn${p2pnc_test_tag}"
-p2pnc_test_dir="$(mktemp -d /tmp/p2p-netcat-netns.XXXXXX)"
 # The p2p client intentionally runs as an otherwise unused UID. It needs to
 # traverse this directory to reach its private HOME, but cannot list it.
 chmod 0711 "${p2pnc_test_dir}"
 mkdir "${p2pnc_test_dir}/server-state"
 chmod 0700 "${p2pnc_test_dir}/server-state"
 p2pnc_test_pids=()
+p2pnc_test_namespaces_created=()
 
 p2pnc_test_cleanup() {
 	for p2pnc_test_pid in "${p2pnc_test_pids[@]}"; do
 		kill "${p2pnc_test_pid}" >/dev/null 2>&1 || true
 	done
-	for p2pnc_test_namespace in \
-		"${p2pnc_test_client}" "${p2pnc_test_client_nat}" \
-		"${p2pnc_test_server}" "${p2pnc_test_server_nat}" \
-		"${p2pnc_test_internet}"; do
+	for p2pnc_test_namespace in "${p2pnc_test_namespaces_created[@]}"; do
 		ip netns del "${p2pnc_test_namespace}" >/dev/null 2>&1 || true
 	done
 	rm -rf -- "${p2pnc_test_dir}"
@@ -76,6 +74,7 @@ for p2pnc_test_namespace in \
 	"${p2pnc_test_server}" "${p2pnc_test_server_nat}" \
 	"${p2pnc_test_internet}"; do
 	ip netns add "${p2pnc_test_namespace}"
+	p2pnc_test_namespaces_created+=("${p2pnc_test_namespace}")
 	ip -n "${p2pnc_test_namespace}" link set lo up
 done
 
