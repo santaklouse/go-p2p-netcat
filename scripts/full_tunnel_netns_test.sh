@@ -150,10 +150,15 @@ p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_dir}/server.key")"
 p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_dir}/client.key")"
 
 ip -n "${p2pnc_test_server}" link add wg0 type wireguard
-ip netns exec "${p2pnc_test_server}" strace -f -e trace=openat wg set wg0 \
-	private-key /dev/stdin listen-port 51820 \
-	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32 \
-	<"${p2pnc_test_dir}/server.key"
+# wg must be able to reopen each temporary key; restore private permissions immediately after.
+chmod 0444 "${p2pnc_test_dir}/server.key"
+if ! ip netns exec "${p2pnc_test_server}" wg set wg0 \
+	private-key "${p2pnc_test_dir}/server.key" listen-port 51820 \
+	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32; then
+	chmod 0600 "${p2pnc_test_dir}/server.key"
+	p2pnc_test_die "failed to configure the WireGuard server"
+fi
+chmod 0600 "${p2pnc_test_dir}/server.key"
 ip -n "${p2pnc_test_server}" addr add 10.99.0.1/24 dev wg0
 ip -n "${p2pnc_test_server}" link set wg0 up
 ip netns exec "${p2pnc_test_server}" sysctl -q -w net.ipv4.ip_forward=1
@@ -219,11 +224,15 @@ grep -q 'P2P UDP carrier established' "${p2pnc_test_dir}/client.log" || {
 }
 
 ip -n "${p2pnc_test_client}" link add wg0 type wireguard
-ip netns exec "${p2pnc_test_client}" wg set wg0 \
-	private-key /dev/stdin \
+chmod 0444 "${p2pnc_test_dir}/client.key"
+if ! ip netns exec "${p2pnc_test_client}" wg set wg0 \
+	private-key "${p2pnc_test_dir}/client.key" \
 	peer "${p2pnc_test_server_public}" allowed-ips 0.0.0.0/0 \
-	endpoint 127.0.0.1:15182 persistent-keepalive 5 \
-	<"${p2pnc_test_dir}/client.key"
+	endpoint 127.0.0.1:15182 persistent-keepalive 5; then
+	chmod 0600 "${p2pnc_test_dir}/client.key"
+	p2pnc_test_die "failed to configure the WireGuard client"
+fi
+chmod 0600 "${p2pnc_test_dir}/client.key"
 ip -n "${p2pnc_test_client}" addr add 10.99.0.2/24 dev wg0
 ip -n "${p2pnc_test_client}" link set wg0 up
 ip -n "${p2pnc_test_client}" route add default dev wg0 table 51820
