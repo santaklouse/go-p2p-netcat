@@ -94,6 +94,13 @@ function unique(values: string[]) {
   return [...new Set(values)];
 }
 
+function errorDetails(error: unknown): string {
+  if (error instanceof AggregateError) {
+    return [...error.errors].map(errorDetails).join("; ");
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 function browserAddresses(values: Iterable<string>) {
   return unique([...values].filter((address) => (
     isWebSocketAddress(address) || address.includes("/webtransport")
@@ -301,6 +308,8 @@ async function dialFirst(candidates: Multiaddr[], protocol: string, timeoutMs = 
     stream: await node!.dialProtocol(candidate, protocol, {
       signal: AbortSignal.any([controllers[index].signal, AbortSignal.timeout(timeoutMs)]),
       runOnLimitedConnection: true,
+    }).catch((error: unknown) => {
+      throw new Error(`${candidate}: ${errorDetails(error)}`, { cause: error });
     }),
   }));
 
@@ -311,7 +320,7 @@ async function dialFirst(candidates: Multiaddr[], protocol: string, timeoutMs = 
     });
     return { stream: winner.stream, address: candidates[winner.index].toString() };
   } catch (error) {
-    throw new Error("Все найденные браузерные маршруты отклонены", { cause: error });
+    throw new Error(`Все найденные браузерные маршруты отклонены: ${errorDetails(error)}`, { cause: error });
   }
 }
 
@@ -402,8 +411,7 @@ async function connect(payload: Record<string, unknown>) {
     if (stream == null) {
       const config = await loadNetworkConfig();
       const delegated = await delegatedAddresses(target, config.delegatedRouting, pairingToken);
-      const discovered = delegated.length > 0 ? delegated : await dhtAddresses(target, pairingToken);
-      const directCandidates = discovered.map((address) => multiaddr(targetAddress(address, targetPeerId)));
+      const delegatedCandidates = delegated.map((address) => multiaddr(targetAddress(address, targetPeerId)));
       const relayCandidates = [...(pairingToken?.relayHints ?? []), ...config.relays].flatMap((address) => {
         try {
           return [multiaddr(createRelayDialPlan({
@@ -418,14 +426,45 @@ async function connect(payload: Record<string, unknown>) {
           return [];
         }
       });
-      const candidates = [...directCandidates, ...relayCandidates];
-      if (candidates.length === 0) {
-        throw new Error("PeerId найден не был или у него нет WSS/WebTransport/relay-адреса. Откройте дополнительные настройки и укажите relay multiaddr.");
+      const attempted = new Set<string>();
+      const dialFailures: string[] = [];
+      const tryCandidates = async (candidates: Multiaddr[]) => {
+        const freshCandidates = candidates.filter((candidate) => !attempted.has(candidate.toString()));
+        for (const candidate of freshCandidates) attempted.add(candidate.toString());
+        if (freshCandidates.length === 0) return;
+        try {
+          const winner = await dialFirst(freshCandidates, protocol);
+          stream = winner.stream;
+          await cacheAddress(targetPeerId, winner.address);
+        } catch (error) {
+          dialFailures.push(errorDetails(error));
+        }
+      };
+
+      if (delegatedCandidates.length > 0) {
+        postLog(`Найдено браузерных маршрутов: ${delegatedCandidates.length}; выбираем самый быстрый…`);
+        await tryCandidates([...delegatedCandidates, ...relayCandidates]);
+        if (stream == null) postLog("Маршруты delegated routing не отвечают; проверяем DHT…");
       }
-      postLog(`Найдено браузерных маршрутов: ${candidates.length}; выбираем самый быстрый…`);
-      const winner = await dialFirst(candidates, protocol);
-      stream = winner.stream;
-      await cacheAddress(targetPeerId, winner.address);
+
+      if (stream == null) {
+        const discovered = await dhtAddresses(target, pairingToken);
+        const dhtCandidates = discovered.map((address) => multiaddr(targetAddress(address, targetPeerId)));
+        const candidates = [...dhtCandidates, ...relayCandidates];
+        if (candidates.length === 0) {
+          if (dialFailures.length > 0) {
+            throw new Error(`Все найденные браузерные маршруты отклонены: ${dialFailures.join("; ")}`);
+          }
+          throw new Error("PeerId найден не был или у него нет WSS/WebTransport/relay-адреса. Откройте дополнительные настройки и укажите relay multiaddr.");
+        }
+        if (delegatedCandidates.length === 0) {
+          postLog(`Найдено браузерных маршрутов: ${candidates.length}; выбираем самый быстрый…`);
+        }
+        await tryCandidates(candidates);
+        if (stream == null) {
+          throw new Error(`Все найденные браузерные маршруты отклонены: ${dialFailures.join("; ")}`);
+        }
+      }
     }
   }
 

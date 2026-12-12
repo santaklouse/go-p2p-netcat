@@ -35,7 +35,8 @@ p2pnc_test_wrapper="${P2PNC_FULL_TUNNEL_WRAPPER:-${p2pnc_test_root}/deploy/wireg
 p2pnc_test_wrapper="$(readlink -f "${p2pnc_test_wrapper}")"
 [[ -x "${p2pnc_test_wrapper}" ]] || p2pnc_test_die "full-tunnel wrapper is not executable: ${p2pnc_test_wrapper}"
 
-p2pnc_test_tag="$(printf '%06d' "$((BASHPID % 1000000))")"
+p2pnc_test_dir="$(mktemp -d /tmp/p2p-netcat-netns.XXXXXX)"
+p2pnc_test_tag="${p2pnc_test_dir##*.}"
 p2pnc_test_client="pc${p2pnc_test_tag}"
 p2pnc_test_client_nat="cn${p2pnc_test_tag}"
 p2pnc_test_server="ps${p2pnc_test_tag}"
@@ -49,24 +50,30 @@ p2pnc_test_client_wan_ns="cwn${p2pnc_test_tag}"
 p2pnc_test_server_wan_ns="swn${p2pnc_test_tag}"
 p2pnc_test_egress_server="egs${p2pnc_test_tag}"
 p2pnc_test_internet_ns="iwn${p2pnc_test_tag}"
-p2pnc_test_dir="$(mktemp -d /tmp/p2p-netcat-netns.XXXXXX)"
+p2pnc_test_wireguard_dir="/etc/wireguard/p2p-netcat-netns.${p2pnc_test_tag}"
+p2pnc_test_wireguard_dir_created=0
+p2pnc_test_wireguard_root_created=0
 # The p2p client intentionally runs as an otherwise unused UID. It needs to
 # traverse this directory to reach its private HOME, but cannot list it.
 chmod 0711 "${p2pnc_test_dir}"
 mkdir "${p2pnc_test_dir}/server-state"
 chmod 0700 "${p2pnc_test_dir}/server-state"
 p2pnc_test_pids=()
+p2pnc_test_namespaces_created=()
 
 p2pnc_test_cleanup() {
 	for p2pnc_test_pid in "${p2pnc_test_pids[@]}"; do
 		kill "${p2pnc_test_pid}" >/dev/null 2>&1 || true
 	done
-	for p2pnc_test_namespace in \
-		"${p2pnc_test_client}" "${p2pnc_test_client_nat}" \
-		"${p2pnc_test_server}" "${p2pnc_test_server_nat}" \
-		"${p2pnc_test_internet}"; do
+	for p2pnc_test_namespace in "${p2pnc_test_namespaces_created[@]}"; do
 		ip netns del "${p2pnc_test_namespace}" >/dev/null 2>&1 || true
 	done
+	if [[ "${p2pnc_test_wireguard_dir_created}" == 1 ]]; then
+		rm -rf -- "${p2pnc_test_wireguard_dir}"
+	fi
+	if [[ "${p2pnc_test_wireguard_root_created}" == 1 ]]; then
+		rmdir /etc/wireguard >/dev/null 2>&1 || true
+	fi
 	rm -rf -- "${p2pnc_test_dir}"
 }
 trap p2pnc_test_cleanup EXIT INT TERM HUP
@@ -76,6 +83,7 @@ for p2pnc_test_namespace in \
 	"${p2pnc_test_server}" "${p2pnc_test_server_nat}" \
 	"${p2pnc_test_internet}"; do
 	ip netns add "${p2pnc_test_namespace}"
+	p2pnc_test_namespaces_created+=("${p2pnc_test_namespace}")
 	ip -n "${p2pnc_test_namespace}" link set lo up
 done
 
@@ -139,20 +147,28 @@ ip netns exec "${p2pnc_test_server_nat}" \
 	"${p2pnc_test_iptables}" -t nat -A PREROUTING -p tcp --dport 4001 \
 	-j DNAT --to-destination 10.20.1.2:4001
 
+# Ubuntu's AppArmor profile for wg permits private-key files under this directory.
+if [[ ! -d /etc/wireguard ]]; then
+	mkdir -m 0700 /etc/wireguard
+	p2pnc_test_wireguard_root_created=1
+fi
+mkdir -m 0700 "${p2pnc_test_wireguard_dir}"
+p2pnc_test_wireguard_dir_created=1
+
 printf 'full-tunnel-ok\n' >"${p2pnc_test_dir}/index.html"
 ip netns exec "${p2pnc_test_internet}" \
 	python3 -m http.server 8080 --bind 203.0.113.2 \
 	--directory "${p2pnc_test_dir}" >"${p2pnc_test_dir}/http.log" 2>&1 &
 p2pnc_test_pids+=("$!")
 
-wg genkey >"${p2pnc_test_dir}/server.key"
-wg genkey >"${p2pnc_test_dir}/client.key"
-p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_dir}/server.key")"
-p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_dir}/client.key")"
+wg genkey >"${p2pnc_test_wireguard_dir}/server.key"
+wg genkey >"${p2pnc_test_wireguard_dir}/client.key"
+p2pnc_test_server_public="$(wg pubkey <"${p2pnc_test_wireguard_dir}/server.key")"
+p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_wireguard_dir}/client.key")"
 
 ip -n "${p2pnc_test_server}" link add wg0 type wireguard
 ip netns exec "${p2pnc_test_server}" wg set wg0 \
-	private-key "${p2pnc_test_dir}/server.key" listen-port 51820 \
+	private-key "${p2pnc_test_wireguard_dir}/server.key" listen-port 51820 \
 	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32
 ip -n "${p2pnc_test_server}" addr add 10.99.0.1/24 dev wg0
 ip -n "${p2pnc_test_server}" link set wg0 up
@@ -220,7 +236,7 @@ grep -q 'P2P UDP carrier established' "${p2pnc_test_dir}/client.log" || {
 
 ip -n "${p2pnc_test_client}" link add wg0 type wireguard
 ip netns exec "${p2pnc_test_client}" wg set wg0 \
-	private-key "${p2pnc_test_dir}/client.key" \
+	private-key "${p2pnc_test_wireguard_dir}/client.key" \
 	peer "${p2pnc_test_server_public}" allowed-ips 0.0.0.0/0 \
 	endpoint 127.0.0.1:15182 persistent-keepalive 5
 ip -n "${p2pnc_test_client}" addr add 10.99.0.2/24 dev wg0

@@ -262,6 +262,7 @@ const englishDiagnosticFragments: ReadonlyArray<readonly [string, string]> = [
   ["Нет доступных браузеру маршрутов", "No browser-compatible routes are available"],
   ["Выбран более быстрый маршрут", "A faster route was selected"],
   ["Все найденные браузерные маршруты отклонены", "All discovered browser-compatible routes were rejected"],
+  ["Маршруты delegated routing не отвечают; проверяем DHT", "Delegated routes failed; checking the DHT"],
   ["Сетевой стек запускается в Web Worker", "Starting the network stack in a Web Worker"],
   ["Соединение уже открыто", "A connection is already open"],
   ["Проверяем ранее работавший маршрут", "Checking the previously successful route"],
