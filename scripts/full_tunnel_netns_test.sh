@@ -152,9 +152,14 @@ p2pnc_test_client_public="$(wg pubkey <"${p2pnc_test_dir}/client.key")"
 ip -n "${p2pnc_test_server}" link add wg0 type wireguard
 # wg must be able to reopen each temporary key; restore private permissions immediately after.
 chmod 0444 "${p2pnc_test_dir}/server.key"
-if ! ip netns exec "${p2pnc_test_server}" wg set wg0 \
+stat -c 'WireGuard server key: %A %U:%G %n' "${p2pnc_test_dir}/server.key"
+ip netns exec "${p2pnc_test_server}" id
+if ! ip netns exec "${p2pnc_test_server}" strace -f \
+	-e trace=openat,openat2,setuid,setreuid,setresuid,setfsuid,getuid,geteuid \
+	-o "${p2pnc_test_dir}/wg-server.strace" wg set wg0 \
 	private-key "${p2pnc_test_dir}/server.key" listen-port 51820 \
 	peer "${p2pnc_test_client_public}" allowed-ips 10.99.0.2/32; then
+	cat "${p2pnc_test_dir}/wg-server.strace" >&2
 	chmod 0600 "${p2pnc_test_dir}/server.key"
 	p2pnc_test_die "failed to configure the WireGuard server"
 fi
