@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       -o /out/p2p-nc \
       ./cmd/p2p-nc
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.source="https://github.com/santaklouse/go-p2p-netcat"
 LABEL org.opencontainers.image.description="PeerId-addressed netcat with TCP and UDP forwarding"
